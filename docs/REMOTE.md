@@ -19,7 +19,7 @@ home-funnel : VLESS + WS + TLS → ugreen-nas.tail75ca0a.ts.net:443
     或 home-sakura : VLESS + WS + TLS → frp-sea.com:26126（Sakura Frp 国内隧道）
   ▼
 NAS uuyc_server 分流器 :8450
-   ├─ /clash-home.yaml            → 返回手机端 Clash 配置
+   ├─ /clash-home.yaml            → 默认关闭；仅限授权下载本机配置
    ├─ /vless-ws                   → 转给 127.0.0.1:10001（mux 自己再做一层 TLS）
    ├─ Sec-WebSocket-Key 存在      → 信令 WebSocket :8444
    └─ 其它                        → 纯 HTTP API :8451
@@ -100,7 +100,7 @@ mock API、信令、mux、Xray 全部跑在 PC 上，用 PC 自己的 Tailscale 
 4. 443 转发 pc_443_forward.py / pc_443_forward6.py 的目标改成 127.0.0.1:8443
    （PC 被控端 hosts 命中 127.0.0.1 后进本机 API）。
 5. 手机端：改包 APK 的 API 主机 = <pc-node>.<tailnet>.ts.net（3 处 const-string）；
-   Clash 配置里 home-funnel 的 server / servername 也是它；配置订阅 URL 填
-   https://<pc-node>.<tailnet>.ts.net/clash-home.yaml。
+   Clash 配置里 home-funnel 的 server / servername 也是它。配置可能包含私密凭据，
+   请优先本地导入，不再支持匿名订阅。访问限制见 [日志与本地文件安全](../README.md#日志与本地文件安全)。
 6. 开机自启：计划任务运行 server/start_forwarders.bat
    （按顺序起 server → Xray → 443 转发 → 重启 GameViewerService）。

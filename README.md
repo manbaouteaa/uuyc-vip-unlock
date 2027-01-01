@@ -169,7 +169,7 @@ adb reverse tcp:8445 tcp:8445
 
 服务端内置了分流器（8450）与手机端 Clash 配置端点，手机装 Clash Meta 后即可在任意网络远控：
 
-- 8450 mux：/clash-home.yaml 返回配置；/vless-ws 转给本地 Xray（mux 会对 Xray 再做一层 TLS）；
+- 8450 mux：`/clash-home.yaml` 默认关闭匿名下载（见下方安全说明）；/vless-ws 转给本地 Xray（mux 会对 Xray 再做一层 TLS）；
   其余 WebSocket → 8444 信令，普通 HTTP → 8451 API。
 - 公网入口用 Tailscale Funnel（	ailscale funnel --bg --yes 8450）；
   需要低延迟时可换成国内 TCP 隧道（如 Sakura Frp 的 TCP 隧道指向 Xray 的 10001，必须 TLS）。
@@ -197,6 +197,10 @@ https://<pc-node>.<tailnet>.ts.net/（需要 	ailscale funnel --bg --yes 8450）
 - **画质选了但提示“设备性能受限”**：被控端 / 主控端能力表（`streamer_data`）与所选档位不匹配。
 
 ## 日志与本地文件安全
+
+**兼容性变更：`/clash-home.yaml` 不再公开提供本机配置。** 原匿名订阅会返回 404。建议通过受信任的方式在本地导入配置。若旧地址曾开放到公网，请更换配置中可能已经泄露的凭据。
+
+仅在可信 HTTPS 入口后使用配置下载。服务端未设置 `UUYC_CONFIG_TOKEN` 时默认关闭；令牌需为至少 32 个随机字符（字母、数字、`_` 或 `-`）。仅接受精确路径的 GET 请求和单个 `Authorization: Bearer <令牌>` 请求头。不要把令牌放在 URL 中；不支持自定义请求头的客户端请使用本地导入。该令牌只保护配置下载，不保护其他接口。
 
 - `requests.log`、`ws.log`、`fwd443.log`、`fwd443v6.log` 的新记录采用 JSON Lines。只写时间、事件、HTTP 方法和状态码、帧方向、类型、字节数及 TLS 标记，不写请求路径、请求头、正文、消息内容、会话 ID 或对端地址。设置 `UUYC_LOG=0` 可关闭这些文件日志。
 - 每个日志按 8 MiB 轮转，保留两份备份。日志写入失败时向标准错误提示一次，不打印原始异常。**旧日志不会自动脱敏**，分享前请检查历史文件及备份。

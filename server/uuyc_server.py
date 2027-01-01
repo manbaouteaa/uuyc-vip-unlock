@@ -1,4 +1,6 @@
 import base64, hashlib, json, os, random, socket, ssl, struct, threading, time, urllib.parse
+import hmac
+import re
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 if __package__:
@@ -770,6 +772,47 @@ def _pipe_sockets(a, b):
             pass
 
 
+class _PrivateConfigHandler(BaseHTTPRequestHandler):
+    """Local settings may contain credentials. Do not publish them by default."""
+
+    route = '/clash-home.yaml'
+    config_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'clash-home.yaml')
+
+    def log_message(self, fmt, *args):
+        # In particular, don't log URLs or malformed headers on rejected requests.
+        pass
+
+    def _authorized(self):
+        expected = os.environ.get('UUYC_CONFIG_TOKEN', '')
+        if not re.fullmatch(r'[A-Za-z0-9_-]{32,}', expected):
+            return False
+        values = self.headers.get_all('Authorization', [])
+        if len(values) != 1:
+            return False
+        scheme, _, token = str(values[0]).partition(' ')
+        return (scheme.lower() == 'bearer' and token.isascii()
+                and hmac.compare_digest(token, expected))
+
+    def do_GET(self):
+        data = b''
+        if self.path == self.route and self._authorized():
+            try:
+                with open(self.config_file, 'rb') as f:
+                    data = f.read()
+            except OSError:
+                pass
+
+        # Don't reveal whether the file exists to an unauthenticated caller.
+        self.send_response_only(200 if data else 404)
+        self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.send_header('Cache-Control', 'private, no-store')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+
 def _mux_handle(c, addr, api_port, ws_port):
     try:
         peek = c.recv(4096, socket.MSG_PEEK)
@@ -791,24 +834,18 @@ def _mux_handle(c, addr, api_port, ws_port):
         _path = _parts[1] if len(_parts) > 1 else '/'
     except Exception:
         _path = '/'
-    _xp = int(os.environ.get('UUYC_XRAY_PORT', '10001'))
-    if _path.startswith('/clash-home.yaml'):
+    if _path.startswith(_PrivateConfigHandler.route):
         try:
-            _yd = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'clash-home.yaml'), 'rb').read()
-        except Exception:
-            _yd = b''
-        _hh = ('HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n' % len(_yd)).encode()
-        try:
-            c.sendall(_hh + _yd)
-            try:
-                c.shutdown(socket.SHUT_WR)
-            except Exception:
-                pass
-            time.sleep(0.2)
-            c.close()
-        except Exception:
+            # MSG_PEEK may only contain part of the header. Parse the full
+            # request once, with a read timeout, before touching the file.
+            c.settimeout(5)
+            _PrivateConfigHandler(c, addr, None)
+        except OSError:
             pass
+        finally:
+            c.close()
         return
+    _xp = int(os.environ.get('UUYC_XRAY_PORT', '10001'))
     if _path.startswith('/vless-ws'):
         try:
             _raw = socket.create_connection(('127.0.0.1', _xp), timeout=10)

@@ -25,7 +25,7 @@ class PrivateIOTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.path = self.root / 'events.log'
-        settings = mock.patch.dict(os.environ, {'UUYC_LOG': '1'})
+        settings = mock.patch.dict(os.environ, {'UUYC_LOG': '1', 'UUYC_CONFIG_TOKEN': ''})
         settings.start()
         self.addCleanup(settings.stop)
 
@@ -133,7 +133,8 @@ class PrivateIOTests(unittest.TestCase):
         shutil.copyfile(SERVER / script.name, script)
         spec = importlib.util.spec_from_file_location('offline_server', script)
         srv = importlib.util.module_from_spec(spec)
-        with mock.patch.dict(os.environ, {'UUYC_BASE': str(self.root)}, clear=True), redirect_stdout(io.StringIO()):
+        env = {'UUYC_BASE': str(self.root)}
+        with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()):
             spec.loader.exec_module(srv)
         self.addCleanup(srv.LOG_REQ.close)
         self.addCleanup(srv.LOG_WS.close)
@@ -166,6 +167,57 @@ class PrivateIOTests(unittest.TestCase):
             {'dir': 'out', 'opcode': 1, 'len': size},
             {'dir': 'in', 'opcode': 1, 'len': size},
         ])
+
+    def config_request(self, srv, headers=b'', path=b'/clash-home.yaml', method=b'GET'):
+        conn = mock.Mock()
+        line = method + b' ' + path + b' HTTP/1.1\r\n'
+        # The initial peek doesn't necessarily contain any headers.
+        conn.recv.return_value = line
+        conn.makefile.return_value = io.BytesIO(line + b'Host: localhost\r\n' + headers + b'\r\n')
+        with mock.patch.object(srv.socket, 'create_connection') as outbound:
+            srv._mux_handle(conn, ('192.0.2.1', 1234), 0, 0)
+        outbound.assert_not_called()
+        conn.close.assert_called_once()
+        response = b''.join(call.args[0] for call in conn.sendall.call_args_list)
+        head, body = response.split(b'\r\n\r\n', 1)
+        return int(head.split()[1]), head, body
+
+    def test_private_config_is_closed_by_default_and_never_read_on_denial(self):
+        srv = self.isolated_server()
+        token = 'a' * 32
+        auth = b'Authorization: Bearer ' + token.encode() + b'\r\n'
+        cases = [
+            ('', auth, b'/clash-home.yaml'),
+            ('short', b'Authorization: Bearer short\r\n', b'/clash-home.yaml'),
+            (token, b'', b'/clash-home.yaml'),
+            (token, b'Authorization: Bearer incorrect\r\n', b'/clash-home.yaml'),
+            (token, auth + auth, b'/clash-home.yaml'),
+            (token, b'', b'/clash-home.yaml?token=' + token.encode()),
+            (token, auth, b'/clash-home.yaml.bak'),
+        ]
+        with mock.patch.object(srv, 'open', create=True) as read_file:
+            for setting, headers, path in cases:
+                with self.subTest(setting=setting, path=path, headers=headers):
+                    os.environ['UUYC_CONFIG_TOKEN'] = setting
+                    status, _, data = self.config_request(srv, headers, path)
+                    self.assertEqual((status, data), (404, b''))
+            read_file.assert_not_called()
+
+    def test_config_requires_exact_authenticated_get_and_disables_caching(self):
+        srv = self.isolated_server()
+        os.environ['UUYC_CONFIG_TOKEN'] = 'b' * 32
+        auth = b'authorization: Bearer ' + b'b' * 32 + b'\r\n'
+        self.assertEqual(self.config_request(srv, auth)[0], 404)  # no file
+        fixture = b'test: private-value\n'
+        (self.root / 'server' / 'clash-home.yaml').write_bytes(fixture)
+        status, head, body = self.config_request(srv, auth)
+        self.assertEqual((status, body), (200, fixture))
+        self.assertIn(b'Cache-Control: private, no-store', head)
+        self.assertIn(b'Content-Length: %d' % len(fixture), head)
+        status, _, body = self.config_request(srv, auth, method=b'POST')
+        self.assertNotEqual(status, 200)
+        self.assertNotIn(fixture, body)
+        self.assertFalse(list(self.root.rglob('*.log')))
 
 
 if __name__ == '__main__':
