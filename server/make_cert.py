@@ -16,6 +16,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+if __package__:
+    from .private_io import write_private_file
+else:
+    from private_io import write_private_file
+
 OUT = os.path.dirname(os.path.abspath(__file__))
 DOMAINS = [
     'api.nrd.nie.163.com',
@@ -32,8 +37,11 @@ def _key():
 
 def _save(name, data):
     p = os.path.join(OUT, name)
-    with open(p, 'wb') as f:
-        f.write(data)
+    if name == 'server_key.pem':
+        write_private_file(p, data)
+    else:
+        with open(p, 'wb') as f:
+            f.write(data)
     print('wrote', p)
 
 

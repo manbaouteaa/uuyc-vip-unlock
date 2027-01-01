@@ -1,7 +1,19 @@
 __pycache__/
 *.pyc
 *.log
+*.log.[0-9]*
 *.pem
+*.pem.*.tmp
 *.key
-requests.log
-ws.log
+*.p12
+*.pfx
+
+# Raw captures and machine-specific settings can contain credentials.
+/capture/
+*.har
+*.pcap
+*.pcapng
+.env
+.env.local
+/server/clash-home.yaml
+/xray/config.json

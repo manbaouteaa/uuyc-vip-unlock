@@ -81,6 +81,8 @@
 uuyc-vip-unlock/
 ├─ server/
 │  ├─ uuyc_server.py        主服务：mock API + Socket.IO 信令中继
+│  ├─ private_io.py         本地诊断日志与私有文件写入（共享模块）
+│  ├─ tests/                离线回归测试
 │  ├─ pc_relay.py           adb reverse 端口 → NAS 的 TCP 中继 (8443/8444/8445)
 │  ├─ pc_443_forward.py     PC 本机 443 → NAS 8443 转发 (IPv4)
 │  ├─ pc_443_forward6.py    同上，IPv6
@@ -193,6 +195,15 @@ https://<pc-node>.<tailnet>.ts.net/（需要 	ailscale funnel --bg --yes 8450）
 - **进入桌面后一直“正在尝试重连”**：`room_info` 的 ack 格式或 `room_done` 状态不对；见 PROTOCOL.md。
 - **卡在“优化连接路径”**：soac 中继没对上（被控端没收到 offer 或主控端没收到 answer/candidate）。
 - **画质选了但提示“设备性能受限”**：被控端 / 主控端能力表（`streamer_data`）与所选档位不匹配。
+
+## 日志与本地文件安全
+
+- `requests.log`、`ws.log`、`fwd443.log`、`fwd443v6.log` 的新记录采用 JSON Lines。只写时间、事件、HTTP 方法和状态码、帧方向、类型、字节数及 TLS 标记，不写请求路径、请求头、正文、消息内容、会话 ID 或对端地址。设置 `UUYC_LOG=0` 可关闭这些文件日志。
+- 每个日志按 8 MiB 轮转，保留两份备份。日志写入失败时向标准错误提示一次，不打印原始异常。**旧日志不会自动脱敏**，分享前请检查历史文件及备份。
+- 私钥文件先在同一目录写入临时文件，写完再替换。POSIX 系统新建的日志和私钥只允许文件所有者访问；Windows 请检查所在目录的访问控制列表。更新脚本时请保留同目录的 `private_io.py`。
+- 原始抓包、私钥、本机配置和日志备份不应提交到 Git。`.gitignore` 不影响已跟踪文件，也不会清除历史记录。若曾公开真实凭据，请及时撤销或更换。
+
+在仓库根目录运行 `python -m unittest discover -s server/tests -v`。测试使用标准库、临时目录和内存中的模拟连接，不需要安装证书或连接外部服务。
 
 ## 说明
 

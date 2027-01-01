@@ -37,7 +37,7 @@ def listen(port):
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(('127.0.0.1', port))
     s.listen(64)
-    print('relay', port, '->', NAS, port, flush=True)
+    print('relay listening on port', port, flush=True)
     while True:
         c, _ = s.accept()
         threading.Thread(target=handle, args=(c, port), daemon=True).start()

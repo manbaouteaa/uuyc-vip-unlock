@@ -1,10 +1,15 @@
 import base64, hashlib, json, os, random, socket, ssl, struct, threading, time, urllib.parse
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
+if __package__:
+    from .private_io import EventLog
+else:
+    from private_io import EventLog
+
 BASE = os.environ.get('UUYC_BASE', os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 HAR = os.path.join(BASE, 'capture/latest2.har')
-LOG_REQ = os.path.join(BASE, 'server/requests.log')
-LOG_WS = os.path.join(BASE, 'server/ws.log')
+LOG_REQ = EventLog(os.path.join(BASE, 'server/requests.log'))
+LOG_WS = EventLog(os.path.join(BASE, 'server/ws.log'))
 CERT = os.path.join(BASE, 'server/server_cert.pem')
 KEY = os.path.join(BASE, 'server/server_key.pem')
 
@@ -103,7 +108,7 @@ if os.path.exists(HAR):
         if isinstance(d, dict) and d.get('signaling_server'):
             CFG_TEMPLATE = d
             break
-print('room config template keys:', list(CFG_TEMPLATE.keys()), flush=True)
+print('room config template keys:', len(CFG_TEMPLATE), flush=True)
 
 
 def build_room_config():
@@ -201,7 +206,7 @@ if os.path.exists(_win_path):
                 kk = parts[1]
             WIN_RESP[kk.split('?')[0]] = v
     except Exception as e:
-        print('win_responses load failed', e, flush=True)
+        print('win_responses load failed', type(e).__name__, flush=True)
 print('win responses:', len(WIN_RESP), flush=True)
 
 # config name -> config object (merge phone HAR body + captured windows configs)
@@ -222,7 +227,7 @@ def merge_config_map(data):
 
 for _r in WIN_RESP.get('/api/v1/tool/configures_with_version', []):
     merge_config_map(_r.get('data'))
-print('config map keys:', list(CONFIG_MAP.keys()), flush=True)
+print('config map keys:', len(CONFIG_MAP), flush=True)
 
 PCUI = {}
 _pui_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'pc_ui_responses.json')
@@ -248,7 +253,7 @@ if os.path.exists(_pui_path):
             except Exception:
                 pass
     except Exception as e:
-        print('pc_ui_responses load failed', e, flush=True)
+        print('pc_ui_responses load failed', type(e).__name__, flush=True)
 print('pc_ui responses:', len(PCUI), 'config keys now:', len(CONFIG_MAP), flush=True)
 
 SIGNED = {}
@@ -266,8 +271,8 @@ if os.path.exists(_sig_path):
             if v and v[0].get('ts') and v[0].get('sign'):
                 SIGNED[kk] = v[0]
     except Exception as e:
-        print('signed_responses load failed', e, flush=True)
-print('signed responses:', list(SIGNED.keys()), flush=True)
+        print('signed_responses load failed', type(e).__name__, flush=True)
+print('signed responses:', len(SIGNED), flush=True)
 MSG_SUMMARY = find_data(lambda d: 'no_read_num' in d)
 _dev_list = resp_map.get(('GET', '/api/v1/device/list'), (200, '{}'))[1]
 try:
@@ -365,10 +370,6 @@ class ApiHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get('Content-Length') or 0)
         body = self.rfile.read(length) if length else b''
         bt = body.decode('utf-8', 'ignore')
-        with open(LOG_REQ, 'a', encoding='utf-8') as f:
-            f.write(json.dumps({'ts': time.strftime('%H:%M:%S'), 'method': self.command,
-                                'path': self.path, 'headers': dict(self.headers),
-                                'body': bt[:2000]}, ensure_ascii=False) + '\n')
         path = urllib.parse.urlparse(self.path).path
         plat = self.headers.get('X-Param-PLAT', '')
         sig = SIGNED.get(path) if str(plat) == '1' else None
@@ -383,6 +384,7 @@ class ApiHandler(BaseHTTPRequestHandler):
                 status, text = resp_map.get((self.command, path),
                                             (200, json.dumps({'code': 0, 'msg': 'ok', 'data': {}})))
         data = text.encode('utf-8')
+        LOG_REQ.request(self.command, len(body), status)
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         origin = self.headers.get('Origin')
@@ -444,6 +446,7 @@ def ws_recv(conn):
         return None, None
     if mask:
         payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    LOG_WS.frame('in', opcode, len(payload))
     return opcode, payload
 
 
@@ -459,11 +462,7 @@ def ws_send(conn, payload, opcode=1):
     else:
         hdr += bytes([127]) + struct.pack('>Q', n)
     conn.sendall(hdr + payload)
-
-
-def log_ws(obj):
-    with open(LOG_WS, 'a', encoding='utf-8') as f:
-        f.write(json.dumps(obj, ensure_ascii=False) + '\n')
+    LOG_WS.frame('out', opcode, n)
 
 
 _STREAMER_CAP = json.dumps({
@@ -529,17 +528,13 @@ def handle_ws(conn, addr, tls=False):
                 headers[k.strip().lower()] = v.strip()
         key = headers.get('sec-websocket-key')
         if not key:
-            log_ws({'ts': time.time(), 'event': 'no_ws_key', 'addr': str(addr),
-                    'head': head[:400]})
+            LOG_WS.event('no_ws_key', tls=tls)
             return
         accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
         conn.sendall(('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n'
                       'Connection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n').encode())
         sid = 'sid_' + base64.b16encode(os.urandom(8)).decode()
-        log_ws({'ts': time.time(), 'event': 'open', 'sid': sid,
-                'addr': str(addr), 'tls': tls,
-                'path': head.split('\r\n')[0],
-                'headers': {k: v[:200] for k, v in headers.items()}})
+        LOG_WS.event('open', tls=tls)
         send_lock = threading.Lock()
 
         def wsend(_data, _opcode=1):
@@ -560,7 +555,7 @@ def handle_ws(conn, addr, tls=False):
                             _c.shutdown(socket.SHUT_RDWR)
                     except Exception:
                         pass
-            log_ws({'ts': time.time(), 'event': 'host_reconnect_nudge', 'sid': sid})
+            LOG_WS.event('host_reconnect_nudge')
 
         ws_send(conn, '0' + json.dumps({'sid': sid, 'upgrades': [], 'pingInterval': 25000,
                                         'pingTimeout': 20000, 'maxPayload': 1000000}))
@@ -570,7 +565,6 @@ def handle_ws(conn, addr, tls=False):
             while not stop_evt.wait(25.0):
                 try:
                     wsend('2')
-                    log_ws({'ts': time.time(), 'sid': sid, 'dir': 'out', 'text': '2'})
                 except Exception:
                     break
 
@@ -598,10 +592,6 @@ def handle_ws(conn, addr, tls=False):
                         try:
                             _m['wsend'](pending_bc['text'])
                             _m['wsend'](payload, 2)
-                            log_ws({'ts': time.time(), 'sid': _m['sid'], 'dir': 'out',
-                                    'text': pending_bc['text'][:500]})
-                            log_ws({'ts': time.time(), 'sid': _m['sid'], 'dir': 'out', 'opcode': 2,
-                                    'len': len(payload)})
                         except Exception:
                             pass
                     if pending_bc.get('buffer'):
@@ -611,20 +601,15 @@ def handle_ws(conn, addr, tls=False):
                 for _m in pending_targets:
                     try:
                         _m['wsend'](payload, 2)
-                        log_ws({'ts': time.time(), 'sid': _m['sid'], 'dir': 'out', 'opcode': 2,
-                                'len': len(payload)})
                     except Exception:
                         pass
                 continue
             text = payload.decode('utf-8', 'ignore')
-            log_ws({'ts': time.time(), 'sid': sid, 'dir': 'in', 'opcode': opcode,
-                    'text': text[:2000]})
             if text.startswith('2'):
                 wsend('3')
                 continue
             if text.startswith('40'):
                 wsend('40' + json.dumps({'sid': sid}))
-                log_ws({'ts': time.time(), 'sid': sid, 'dir': 'out', 'text': '40'})
                 continue
             if text == '41':
                 break
@@ -650,17 +635,14 @@ def handle_ws(conn, addr, tls=False):
                 if ack_id:
                     reply = '43' + ack_id + json.dumps([make_room_info()])
                     wsend(reply)
-                    log_ws({'ts': time.time(), 'sid': sid, 'dir': 'out', 'text': reply})
                 conn_meta['room_done'] = True; conn_meta['room_done_ts'] = time.time()
                 if conn_meta.get('is_host') and HOST_BUF:
                     for _kind, _data in list(HOST_BUF):
                         try:
                             if _kind == 'text':
                                 wsend(_data)
-                                log_ws({'ts': time.time(), 'sid': sid, 'dir': 'out', 'text': _data[:2000]})
                             else:
                                 wsend(_data, 2)
-                                log_ws({'ts': time.time(), 'sid': sid, 'dir': 'out', 'opcode': 2, 'len': len(_data)})
                         except Exception:
                             pass
                     del HOST_BUF[:]
@@ -672,7 +654,6 @@ def handle_ws(conn, addr, tls=False):
                         if _m.get('is_host') and _m['sid'] != sid:
                             try:
                                 _m['wsend'](_bc)
-                                log_ws({'ts': time.time(), 'sid': _m['sid'], 'dir': 'out', 'text': _bc})
                             except Exception:
                                 pass
                 continue
@@ -681,7 +662,6 @@ def handle_ws(conn, addr, tls=False):
                     reply = '43' + ack_id + json.dumps(
                         ['success', {'reconnect_key': 'mockkey_' + base64.b16encode(os.urandom(8)).decode()}])
                     wsend(reply)
-                    log_ws({'ts': time.time(), 'sid': sid, 'dir': 'out', 'text': reply})
                 continue
             if ev == 'update_geo_ip':
                 continue
@@ -698,7 +678,6 @@ def handle_ws(conn, addr, tls=False):
                 if ack_id:
                     reply = '43' + ack_id + json.dumps(['success', _res])
                     wsend(reply)
-                    log_ws({'ts': time.time(), 'sid': sid, 'dir': 'out', 'text': reply})
                 _hs = [m for m in CONNS.values() if m.get('is_host') and m['sid'] != sid]
                 _hs.sort(key=lambda m: m.get('opened', 0), reverse=True)
                 _hosts = _hs[:1]
@@ -734,7 +713,6 @@ def handle_ws(conn, addr, tls=False):
             for _m in _targets:
                 try:
                     _m['wsend'](text)
-                    log_ws({'ts': time.time(), 'sid': _m['sid'], 'dir': 'out', 'text': text[:2000]})
                 except Exception:
                     pass
             if nattach > 0:
@@ -742,11 +720,10 @@ def handle_ws(conn, addr, tls=False):
             if ack_id:
                 reply = '43' + ack_id + json.dumps(['success'])
                 wsend(reply)
-                log_ws({'ts': time.time(), 'sid': sid, 'dir': 'out', 'text': reply})
         stop_evt.set()
-        log_ws({'ts': time.time(), 'sid': sid, 'event': 'close'})
-    except Exception as e:
-        log_ws({'ts': time.time(), 'event': 'error', 'error': str(e)})
+        LOG_WS.event('close')
+    except Exception:
+        LOG_WS.event('error')
     finally:
         try:
             CONNS.pop(sid, None)
@@ -766,12 +743,12 @@ def serve_ws(port, ctx=None):
     print('ws listening on', port, 'tls', bool(ctx), flush=True)
     while True:
         c, addr = s.accept()
-        log_ws({'ts': time.time(), 'event': 'accept', 'port': port, 'addr': str(addr), 'tls': bool(ctx)})
+        LOG_WS.event('accept', tls=bool(ctx))
         if ctx:
             try:
                 c = ctx.wrap_socket(c, server_side=True)
-            except Exception as e:
-                log_ws({'ts': time.time(), 'event': 'tls_error', 'reason': repr(e)})
+            except Exception:
+                LOG_WS.event('tls_error')
                 c.close()
                 continue
         threading.Thread(target=handle_ws, args=(c, addr, ctx is not None), daemon=True).start()
@@ -884,10 +861,10 @@ def main():
     def _logged_get():
         try:
             req, addr = _orig_get()
-            print('api accept', addr, flush=True)
+            LOG_REQ.event('accept', tls=True)
             return req, addr
-        except Exception as e:
-            print('api tls err', repr(e), flush=True)
+        except Exception:
+            LOG_REQ.event('tls_error')
             raise
 
     httpd.get_request = _logged_get

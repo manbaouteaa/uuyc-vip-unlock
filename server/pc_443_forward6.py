@@ -6,17 +6,17 @@ is not enough.
 import os
 import socket
 import threading
-import time
+
+if __package__:
+    from .private_io import EventLog
+else:
+    from private_io import EventLog
 
 UP = (os.environ.get('UUYC_NAS_HOST', 'YOUR_NAS_TAILSCALE_IP'),
       int(os.environ.get('UUYC_API_PORT', '8443')))
 PORT = int(os.environ.get('UUYC_LISTEN_PORT', '443'))
-LOG = os.environ.get('UUYC_FWD6_LOG', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fwd443v6.log'))
-
-
-def log(m):
-    with open(LOG, 'a', encoding='utf-8') as f:
-        f.write('%s %s\n' % (time.strftime('%H:%M:%S'), m))
+LOG = EventLog(os.environ.get('UUYC_FWD6_LOG',
+                              os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fwd443v6.log')))
 
 
 def pipe(a, b):
@@ -39,11 +39,11 @@ def pipe(a, b):
 def handle(c, addr):
     try:
         u = socket.create_connection(UP, timeout=10)
-    except Exception as e:
-        log('v6 connect fail %r %r' % (addr, e))
+    except Exception:
+        LOG.event('connect_error')
         c.close()
         return
-    log('v6 accept %r' % (addr,))
+    LOG.event('accept')
     threading.Thread(target=pipe, args=(c, u), daemon=True).start()
     threading.Thread(target=pipe, args=(u, c), daemon=True).start()
 
@@ -57,7 +57,7 @@ def main():
         pass
     s.bind(('::', PORT))
     s.listen(64)
-    log('listening ::%d' % PORT)
+    LOG.event('listening')
     while True:
         c, addr = s.accept()
         threading.Thread(target=handle, args=(c, addr), daemon=True).start()
